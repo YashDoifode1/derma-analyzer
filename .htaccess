@@ -1,0 +1,31 @@
+# Enable Rewrite Engine
+RewriteEngine On
+
+# Base directory
+RewriteBase /derma/
+
+# Hide .php extensions
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_FILENAME}.php -f
+RewriteRule ^([^\.]+)$ $1.php [L]
+
+# Prevent direct access to config folder
+RewriteRule ^config/ - [F,L]
+
+# Prevent access to sensitive files
+<FilesMatch "\.(env|log|ini|json|md)$">
+Order Allow,Deny
+Deny from all
+</FilesMatch>
+
+# Custom error pages
+ErrorDocument 404 /derma/pages/404.php
+ErrorDocument 403 /derma/pages/403.php
+ErrorDocument 500 /derma/pages/500.php
+
+# PHP Error Logging
+php_flag log_errors On
+php_value error_log "error-log.txt"
+
+# Disable directory listing
+Options -Indexes

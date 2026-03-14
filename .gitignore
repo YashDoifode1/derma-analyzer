@@ -1,0 +1,4 @@
+.env
+uploads/
+error-log.txt
+node_modules/

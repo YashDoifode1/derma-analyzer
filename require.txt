@@ -1,0 +1,18 @@
+derma-analyzer/
+├── index.php
+├── login.php
+├── register.php
+├── dashboard.php
+├── analyze.php
+├── history.php
+├── profile.php
+├── logout.php
+├── config/
+│   └── database.php
+├── css/
+│   └── style.css
+├── js/
+│   └── script.js
+├── uploads/
+│   └── (created automatically)
+└── database.sql

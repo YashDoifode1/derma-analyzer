@@ -1,0 +1,22 @@
+derma-analyzer/
+├── admin/
+│   ├── login.php
+│   ├── dashboard.php
+│   ├── logout.php
+│   ├── users.php (to be created)
+│   ├── analyses.php (to be created)
+│   ├── api-settings.php (to be created)
+│   ├── system-settings.php (to be created)
+│   ├── logs.php (to be created)
+│   ├── reports.php (to be created)
+│   └── ajax/
+│       ├── save-api-config.php
+│       ├── test-api.php
+│       ├── toggle-api.php
+│       └── toggle-maintenance.php
+├── config/
+│   └── database.php
+├── css/
+├── js/
+├── uploads/
+└── [other php files]
