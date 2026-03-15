@@ -5,6 +5,7 @@ requireLogin();
 $user = getCurrentUser();
 $error = '';
 $result = null;
+$object_detection = null;
 
 // Handle analysis submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
@@ -34,57 +35,111 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
         );
         
         if ($api_response['success']) {
-            $parsed = parseApiResponse($api_response['response']);
+            $api_data = json_decode($api_response['response'], true);
             
-            // Save to database
-            $conn = getDBConnection();
-            
-            $stmt = $conn->prepare("
-                INSERT INTO analysis_history 
-                (user_id, image_path, condition_id, confidence_score, notes) 
-                VALUES (?, ?, ?, ?, ?)
-            ");
-            
-            $notes = json_encode([
-                'all_conditions' => $parsed['all_conditions'],
-                'api_response_time' => $response_time
-            ]);
-            
-            $stmt->bind_param(
-                "isids", 
-                $user['id'], 
-                $filepath, 
-                $parsed['condition_id'], 
-                $parsed['confidence'],
-                $notes
-            );
-            $stmt->execute();
-            $analysis_id = $stmt->insert_id;
-            $stmt->close();
-            
-            // Get recommendations
-            $recommendations = getRecommendations($conn, $parsed['condition_id']);
-            
-            $conn->close();
-            
-            // Store complete result
-            $result = [
-                'id' => $analysis_id,
-                'condition_id' => $parsed['condition_id'],
-                'condition_name' => $parsed['condition_name'],
-                'full_name' => $parsed['full_name'],
-                'description' => $parsed['description'],
-                'confidence' => $parsed['confidence'],
-                'severity' => $parsed['severity'],
-                'emergency' => $parsed['emergency'],
-                'image' => $filepath,
-                'recommendations' => $recommendations,
-                'all_conditions' => $parsed['all_conditions'],
-                'api_recommendation' => $parsed['recommendation']
-            ];
+            // Check if it's a skin image or object detection
+            if (isset($api_data['is_skin_image']) && $api_data['is_skin_image'] === false) {
+                // Handle object detection
+                $object_detection = [
+                    'object_type' => $api_data['detection']['object_type'] ?? 'unknown',
+                    'object_name' => $api_data['detection']['object_name'] ?? 'Unknown Object',
+                    'description' => $api_data['detection']['description'] ?? '',
+                    'info' => $api_data['detection']['info'] ?? '',
+                    'suggestions' => $api_data['detection']['suggestions'] ?? [],
+                    'confidence' => $api_data['detection']['confidence'] ?? 0,
+                    'detection_details' => $api_data['detection']['detection_details'] ?? [],
+                    'message' => $api_data['message'] ?? 'Non-skin image detected',
+                    'recommendation' => $api_data['recommendation'] ?? 'Please upload a skin or facial image for analysis.'
+                ];
+                
+                // Save to database as non-skin detection
+                $conn = getDBConnection();
+                
+                $notes = json_encode([
+                    'type' => 'object_detection',
+                    'object_type' => $object_detection['object_type'],
+                    'object_name' => $object_detection['object_name'],
+                    'detection_details' => $object_detection['detection_details'],
+                    'api_response_time' => $response_time
+                ]);
+                
+                // Insert into analysis_history with condition_id = 20 (default) but mark as object
+                $stmt = $conn->prepare("
+                    INSERT INTO analysis_history 
+                    (user_id, image_path, condition_id, confidence_score, notes) 
+                    VALUES (?, ?, 20, 0, ?)
+                ");
+                
+                $stmt->bind_param(
+                    "iss", 
+                    $user['id'], 
+                    $filepath, 
+                    $notes
+                );
+                $stmt->execute();
+                $analysis_id = $stmt->insert_id;
+                $stmt->close();
+                $conn->close();
+                
+                // Log user activity
+                logUserActivity($user['id'], 'object_detected', "Object: {$object_detection['object_name']}");
+                
+            } else {
+                // Parse skin analysis response
+                $parsed = parseApiResponse($api_response['response']);
+                
+                // Save to database
+                $conn = getDBConnection();
+                
+                $stmt = $conn->prepare("
+                    INSERT INTO analysis_history 
+                    (user_id, image_path, condition_id, confidence_score, notes) 
+                    VALUES (?, ?, ?, ?, ?)
+                ");
+                
+                $notes = json_encode([
+                    'all_conditions' => $parsed['all_conditions'],
+                    'api_response_time' => $response_time,
+                    'detection_info' => $api_data['detection'] ?? []
+                ]);
+                
+                $stmt->bind_param(
+                    "isids", 
+                    $user['id'], 
+                    $filepath, 
+                    $parsed['condition_id'], 
+                    $parsed['confidence'],
+                    $notes
+                );
+                $stmt->execute();
+                $analysis_id = $stmt->insert_id;
+                $stmt->close();
+                
+                // Get recommendations
+                $recommendations = getRecommendations($conn, $parsed['condition_id']);
+                
+                $conn->close();
+                
+                // Store complete result
+                $result = [
+                    'id' => $analysis_id,
+                    'condition_id' => $parsed['condition_id'],
+                    'condition_name' => $parsed['condition_name'],
+                    'full_name' => $parsed['full_name'],
+                    'description' => $parsed['description'],
+                    'confidence' => $parsed['confidence'],
+                    'severity' => $parsed['severity'],
+                    'emergency' => $parsed['emergency'],
+                    'image' => $filepath,
+                    'recommendations' => $recommendations,
+                    'all_conditions' => $parsed['all_conditions'],
+                    'api_recommendation' => $parsed['recommendation'],
+                    'detection_info' => $api_data['detection'] ?? []
+                ];
+            }
             
             // Log user activity
-            logUserActivity($user['id'], 'analysis_completed', "Analysis ID: $analysis_id, Condition: {$parsed['condition_name']}");
+            logUserActivity($user['id'], 'analysis_completed', "Analysis ID: $analysis_id");
             
         } else {
             $error = "API Error: " . ($api_response['error'] ?? 'Unknown error');
@@ -116,6 +171,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
             --success-color: #27ae60;
             --danger-color: #e74c3c;
             --warning-color: #f39c12;
+            --info-color: #3498db;
+            --object-color: #9b59b6;
             --light-bg: #ecf0f1;
             --dark-bg: #2c3e50;
             --text-light: #ffffff;
@@ -254,14 +311,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
 
         .alert-info {
             background: #e1f0fa;
-            color: var(--secondary-color);
-            border-left: 4px solid var(--secondary-color);
+            color: var(--info-color);
+            border-left: 4px solid var(--info-color);
         }
 
         .alert-warning {
             background: #fef5e7;
             color: var(--warning-color);
             border-left: 4px solid var(--warning-color);
+        }
+
+        .alert-object {
+            background: #f3e8fd;
+            color: var(--object-color);
+            border-left: 4px solid var(--object-color);
         }
 
         .upload-area {
@@ -340,6 +403,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
             cursor: not-allowed;
         }
 
+        .btn-object {
+            background: linear-gradient(135deg, var(--object-color), #8e44ad);
+            color: white;
+        }
+
+        .btn-object:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(155, 89, 182, 0.3);
+        }
+
         .btn-block {
             width: 100%;
             justify-content: center;
@@ -353,8 +426,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
             margin-bottom: 2rem;
         }
 
+        .object-section {
+            background: #f3e8fd;
+            border-radius: var(--border-radius);
+            padding: 2rem;
+            margin-bottom: 2rem;
+            border: 2px solid var(--object-color);
+        }
+
         .condition-badge {
             background: linear-gradient(135deg, var(--secondary-color), #2980b9);
+            color: white;
+            padding: 0.25rem 1rem;
+            border-radius: 50px;
+            display: inline-block;
+            font-size: 0.9rem;
+            margin-bottom: 1rem;
+        }
+
+        .object-badge {
+            background: linear-gradient(135deg, var(--object-color), #8e44ad);
             color: white;
             padding: 0.25rem 1rem;
             border-radius: 50px;
@@ -370,6 +461,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
             text-transform: capitalize;
         }
 
+        .object-title {
+            font-size: 2.5rem;
+            color: var(--object-color);
+            margin-bottom: 1rem;
+        }
+
         .confidence-meter {
             margin: 1.5rem 0;
         }
@@ -383,6 +480,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
 
         .confidence-fill {
             background: linear-gradient(90deg, var(--secondary-color), #2980b9);
+            height: 100%;
+            transition: width 1s ease;
+        }
+
+        .object-confidence-fill {
+            background: linear-gradient(90deg, var(--object-color), #8e44ad);
             height: 100%;
             transition: width 1s ease;
         }
@@ -431,6 +534,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
             font-size: 0.95rem;
         }
 
+        .object-card {
+            background: white;
+            border-radius: var(--border-radius);
+            padding: 2rem;
+            text-align: center;
+            border: 1px solid var(--object-color);
+            margin-bottom: 1.5rem;
+        }
+
+        .object-card .icon {
+            width: 80px;
+            height: 80px;
+            background: linear-gradient(135deg, var(--object-color), #8e44ad);
+            color: white;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2rem;
+            margin: 0 auto 1.5rem;
+        }
+
+        .suggestions-list {
+            list-style: none;
+            padding: 0;
+            margin: 1.5rem 0;
+        }
+
+        .suggestions-list li {
+            padding: 0.75rem;
+            background: #f8f9fa;
+            margin-bottom: 0.5rem;
+            border-radius: var(--border-radius);
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            border-left: 3px solid var(--object-color);
+        }
+
+        .suggestions-list li i {
+            color: var(--object-color);
+        }
+
+        .detection-details {
+            background: #f8f9fa;
+            border-radius: var(--border-radius);
+            padding: 1rem;
+            margin: 1rem 0;
+            font-size: 0.9rem;
+        }
+
         .placeholder-text {
             color: #7f8c8d;
             font-style: italic;
@@ -441,7 +595,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
                 display: none;
             }
             
-            .condition-title {
+            .condition-title,
+            .object-title {
                 font-size: 1.8rem;
             }
             
@@ -493,11 +648,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
             </div>
         <?php endif; ?>
         
-        <?php if (!$result): ?>
+        <?php if (!$result && !$object_detection): ?>
             <!-- Upload Form -->
             <div class="card">
                 <div class="card-header">
-                    <h2><i class="fas fa-upload"></i> Upload Skin Image</h2>
+                    <h2><i class="fas fa-upload"></i> Upload Image for Analysis</h2>
                 </div>
                 <div class="card-body">
                     <form method="POST" enctype="multipart/form-data" id="analysisForm">
@@ -518,13 +673,157 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['skin_image'])) {
                     </form>
                 </div>
             </div>
+            
+            <!-- Information Card -->
+            <div class="card">
+                <div class="card-header">
+                    <h2><i class="fas fa-info-circle"></i> About the System</h2>
+                </div>
+                <div class="card-body">
+                    <div style="display: flex; gap: 2rem; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 200px;">
+                            <h3><i class="fas fa-check-circle" style="color: var(--success-color);"></i> Skin Analysis</h3>
+                            <p style="color: #7f8c8d;">Upload images of skin conditions for AI-powered analysis and recommendations.</p>
+                        </div>
+                        <div style="flex: 1; min-width: 200px;">
+                            <h3><i class="fas fa-exclamation-triangle" style="color: var(--object-color);"></i> Object Detection</h3>
+                            <p style="color: #7f8c8d;">If you upload non-skin images (QR codes, chairs, documents), the system will detect them and provide appropriate information.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+        <?php elseif ($object_detection): ?>
+            <!-- Object Detection Results -->
+            <div class="card">
+                <div class="card-header" style="background: linear-gradient(135deg, var(--object-color), #8e44ad);">
+                    <h2><i class="fas fa-cube"></i> Object Detection Results</h2>
+                </div>
+                <div class="card-body">
+                    <div class="object-section">
+                        <div class="object-badge">
+                            <i class="fas fa-robot"></i> Object Detection
+                            <span style="margin-left: 10px; background: rgba(255,255,255,0.3); padding: 2px 8px; border-radius: 50px; font-size: 0.8rem;">
+                                <i class="fas fa-microchip"></i> AI Powered
+                            </span>
+                        </div>
+                        
+                        <h3 class="object-title">
+                            <i class="fas fa-cube"></i> <?php echo htmlspecialchars($object_detection['object_name']); ?>
+                        </h3>
+                        
+                        <div class="alert alert-object">
+                            <i class="fas fa-info-circle"></i>
+                            <strong>Not a skin image:</strong> <?php echo htmlspecialchars($object_detection['message']); ?>
+                        </div>
+                        
+                        <?php if ($object_detection['description']): ?>
+                            <div class="object-card">
+                                <div class="icon">
+                                    <i class="fas fa-<?php 
+                                        $icon = 'cube';
+                                        switch($object_detection['object_type']) {
+                                            case 'qr_code': $icon = 'qrcode'; break;
+                                            case 'barcode': $icon = 'barcode'; break;
+                                            case 'chair': $icon = 'chair'; break;
+                                            case 'table': $icon = 'table'; break;
+                                            case 'document': $icon = 'file-alt'; break;
+                                            case 'building': $icon = 'building'; break;
+                                            case 'animal': $icon = 'paw'; break;
+                                            case 'food': $icon = 'utensils'; break;
+                                            case 'electronics': $icon = 'microchip'; break;
+                                            case 'landscape': $icon = 'mountain'; break;
+                                        }
+                                        echo $icon;
+                                    ?>"></i>
+                                </div>
+                                <h4>Description</h4>
+                                <p style="color: #7f8c8d; font-size: 1.1rem;"><?php echo htmlspecialchars($object_detection['description']); ?></p>
+                            </div>
+                        <?php endif; ?>
+                        
+                        <?php if ($object_detection['info']): ?>
+                            <div class="object-card">
+                                <h4><i class="fas fa-info-circle"></i> Information</h4>
+                                <p style="color: #7f8c8d;"><?php echo htmlspecialchars($object_detection['info']); ?></p>
+                            </div>
+                        <?php endif; ?>
+                        
+                        <?php if (!empty($object_detection['suggestions'])): ?>
+                            <div class="object-card">
+                                <h4><i class="fas fa-lightbulb"></i> Suggestions</h4>
+                                <ul class="suggestions-list">
+                                    <?php foreach ($object_detection['suggestions'] as $suggestion): ?>
+                                        <li>
+                                            <i class="fas fa-arrow-right"></i>
+                                            <?php echo htmlspecialchars($suggestion); ?>
+                                        </li>
+                                    <?php endforeach; ?>
+                                </ul>
+                            </div>
+                        <?php endif; ?>
+                        
+                        <?php if ($object_detection['confidence'] > 0): ?>
+                            <div class="confidence-meter">
+                                <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                                    <span>Detection Confidence</span>
+                                    <span><?php echo round($object_detection['confidence'] * 100); ?>%</span>
+                                </div>
+                                <div class="confidence-bar">
+                                    <div class="object-confidence-fill" style="width: <?php echo $object_detection['confidence'] * 100; ?>%"></div>
+                                </div>
+                            </div>
+                        <?php endif; ?>
+                        
+                        <?php if (!empty($object_detection['detection_details'])): ?>
+                            <div class="detection-details">
+                                <h4><i class="fas fa-chart-line"></i> Detection Details</h4>
+                                <?php if (isset($object_detection['detection_details']['skin_percentage'])): ?>
+                                    <p><strong>Skin percentage:</strong> <?php echo round($object_detection['detection_details']['skin_percentage'] * 100); ?>%</p>
+                                <?php endif; ?>
+                                <?php if (isset($object_detection['detection_details']['faces_detected'])): ?>
+                                    <p><strong>Faces detected:</strong> <?php echo $object_detection['detection_details']['faces_detected']; ?></p>
+                                <?php endif; ?>
+                            </div>
+                        <?php endif; ?>
+                        
+                        <div class="alert alert-info" style="margin-top: 1.5rem;">
+                            <i class="fas fa-lightbulb"></i>
+                            <strong>Recommendation:</strong> <?php echo htmlspecialchars($object_detection['recommendation']); ?>
+                        </div>
+                    </div>
+                    
+                    <!-- Actions -->
+                    <div style="display: flex; gap: 1rem; margin-top: 2rem; flex-wrap: wrap;">
+                        <a href="analyze.php" class="btn btn-object">
+                            <i class="fas fa-redo"></i> Try Another Image
+                        </a>
+                        <a href="history.php" class="btn" style="background: var(--light-bg); color: var(--text-dark);">
+                            <i class="fas fa-history"></i> View History
+                        </a>
+                    </div>
+                </div>
+            </div>
+            
         <?php else: ?>
-            <!-- Analysis Results -->
+            <!-- Skin Analysis Results -->
             <div class="card">
                 <div class="card-header">
                     <h2><i class="fas fa-chart-bar"></i> Analysis Results</h2>
                 </div>
                 <div class="card-body">
+                    <?php if (!empty($result['detection_info'])): ?>
+                        <div class="detection-details" style="margin-bottom: 1rem;">
+                            <h4><i class="fas fa-chart-line"></i> Image Analysis</h4>
+                            <?php if (isset($result['detection_info']['skin_percentage'])): ?>
+                                <p><strong>Skin percentage:</strong> <?php echo round($result['detection_info']['skin_percentage'] * 100); ?>%</p>
+                            <?php endif; ?>
+                            <?php if (isset($result['detection_info']['faces_detected'])): ?>
+                                <p><strong>Faces detected:</strong> <?php echo $result['detection_info']['faces_detected']; ?></p>
+                            <?php endif; ?>
+                        </div>
+                    <?php endif; ?>
+                    
                     <div class="result-section">
                         <div class="condition-badge">
                             <i class="fas fa-microscope"></i> Analysis Complete

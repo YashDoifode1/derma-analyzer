@@ -14,7 +14,7 @@ $error = '';
 if (isset($_GET['reset'])) {
     $defaults = [
         'api_enabled' => 'true',
-        'api_url' => 'https://your-ngrok-url.ngrok-free.dev', // Will be updated by user
+        'api_url' => 'https://your-ngrok-url.ngrok-free.dev',
         'api_timeout' => '30',
         'demo_mode_message' => 'Using simulated results for demonstration',
         'api_cache_enabled' => 'false',
@@ -24,7 +24,12 @@ if (isset($_GET['reset'])) {
         'api_fallback_mode' => 'mock',
         'api_health_check_interval' => '300',
         'api_auto_disable_on_failure' => 'true',
-        'api_notify_on_failure' => 'true'
+        'api_notify_on_failure' => 'true',
+        'object_detection_enabled' => 'true',
+        'object_detection_threshold' => '0.5',
+        'skin_detection_threshold' => '0.15',
+        'show_object_suggestions' => 'true',
+        'log_object_detections' => 'true'
     ];
     
     $success = true;
@@ -53,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // Update settings
     $settings = [
         'api_enabled' => isset($_POST['api_enabled']) ? 'true' : 'false',
-        'api_url' => rtrim($_POST['api_url'] ?? '', '/'), // Remove trailing slash
+        'api_url' => rtrim($_POST['api_url'] ?? '', '/'),
         'api_timeout' => $_POST['api_timeout'] ?? '30',
         'demo_mode_message' => $_POST['demo_mode_message'] ?? 'Using simulated results for demonstration',
         'api_cache_enabled' => isset($_POST['api_cache_enabled']) ? 'true' : 'false',
@@ -63,7 +68,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'api_fallback_mode' => $_POST['api_fallback_mode'] ?? 'mock',
         'api_health_check_interval' => $_POST['api_health_check_interval'] ?? '300',
         'api_auto_disable_on_failure' => isset($_POST['api_auto_disable_on_failure']) ? 'true' : 'false',
-        'api_notify_on_failure' => isset($_POST['api_notify_on_failure']) ? 'true' : 'false'
+        'api_notify_on_failure' => isset($_POST['api_notify_on_failure']) ? 'true' : 'false',
+        'object_detection_enabled' => isset($_POST['object_detection_enabled']) ? 'true' : 'false',
+        'object_detection_threshold' => $_POST['object_detection_threshold'] ?? '0.5',
+        'skin_detection_threshold' => $_POST['skin_detection_threshold'] ?? '0.15',
+        'show_object_suggestions' => isset($_POST['show_object_suggestions']) ? 'true' : 'false',
+        'log_object_detections' => isset($_POST['log_object_detections']) ? 'true' : 'false'
     ];
     
     $success = true;
@@ -88,7 +98,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // Get current settings
 $settings = [];
-$result = $conn->query("SELECT setting_key, setting_value FROM system_settings WHERE setting_key LIKE 'api_%' OR setting_key = 'demo_mode_message'");
+$result = $conn->query("SELECT setting_key, setting_value FROM system_settings WHERE setting_key LIKE 'api_%' OR setting_key LIKE 'object_%' OR setting_key LIKE 'skin_%' OR setting_key = 'demo_mode_message'");
 while ($row = $result->fetch_assoc()) {
     $settings[$row['setting_key']] = $row['setting_value'];
 }
@@ -106,7 +116,12 @@ $defaults = [
     'api_fallback_mode' => 'mock',
     'api_health_check_interval' => '300',
     'api_auto_disable_on_failure' => 'true',
-    'api_notify_on_failure' => 'true'
+    'api_notify_on_failure' => 'true',
+    'object_detection_enabled' => 'true',
+    'object_detection_threshold' => '0.5',
+    'skin_detection_threshold' => '0.15',
+    'show_object_suggestions' => 'true',
+    'log_object_detections' => 'true'
 ];
 
 foreach ($defaults as $key => $value) {
@@ -124,6 +139,9 @@ if (isset($_GET['test'])) {
 // Get API statistics
 $stats = getAPIStatistics($conn);
 
+// Get object detection statistics
+$object_stats = getObjectDetectionStatistics($conn);
+
 $conn->close();
 
 function getSettingDescription($key) {
@@ -139,7 +157,12 @@ function getSettingDescription($key) {
         'api_fallback_mode' => 'Behavior when API fails',
         'api_health_check_interval' => 'How often to check API health (seconds)',
         'api_auto_disable_on_failure' => 'Auto-disable API after repeated failures',
-        'api_notify_on_failure' => 'Send notifications on API failure'
+        'api_notify_on_failure' => 'Send notifications on API failure',
+        'object_detection_enabled' => 'Enable detection of non-skin objects (QR codes, chairs, etc.)',
+        'object_detection_threshold' => 'Minimum confidence to classify as object (0-1)',
+        'skin_detection_threshold' => 'Minimum skin percentage to consider as skin image',
+        'show_object_suggestions' => 'Show helpful suggestions for detected objects',
+        'log_object_detections' => 'Log non-skin image uploads for analysis'
     ];
     return $descriptions[$key] ?? '';
 }
@@ -221,6 +244,45 @@ function getAPIStatistics($conn) {
     return $stats;
 }
 
+function getObjectDetectionStatistics($conn) {
+    $stats = [];
+    
+    // Get total object detections
+    $result = $conn->query("SELECT COUNT(*) as total FROM analysis_history WHERE notes LIKE '%object_detection%'");
+    $stats['total_detections'] = $result->fetch_assoc()['total'];
+    
+    // Get detections by object type
+    $result = $conn->query("
+        SELECT 
+            JSON_EXTRACT(notes, '$.object_type') as object_type,
+            COUNT(*) as count
+        FROM analysis_history 
+        WHERE notes LIKE '%object_detection%'
+        GROUP BY JSON_EXTRACT(notes, '$.object_type')
+        ORDER BY count DESC
+        LIMIT 5
+    ");
+    
+    $stats['top_objects'] = [];
+    while ($row = $result->fetch_assoc()) {
+        $stats['top_objects'][] = [
+            'type' => trim($row['object_type'], '"'),
+            'count' => $row['count']
+        ];
+    }
+    
+    // Get last 24 hours detections
+    $result = $conn->query("
+        SELECT COUNT(*) as last_24h 
+        FROM analysis_history 
+        WHERE notes LIKE '%object_detection%' 
+        AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+    ");
+    $stats['last_24h_detections'] = $result->fetch_assoc()['last_24h'];
+    
+    return $stats;
+}
+
 function logAdminAction($conn, $action, $details) {
     $user_id = $_SESSION['user_id'];
     $ip = $_SERVER['REMOTE_ADDR'];
@@ -254,6 +316,10 @@ function logAdminAction($conn, $action, $details) {
     
     .settings-section h2 i {
         color: #667eea;
+    }
+    
+    .settings-section h2 .object-icon {
+        color: #9b59b6;
     }
     
     .settings-grid {
@@ -343,6 +409,10 @@ function logAdminAction($conn, $action, $details) {
         transform: translateX(26px);
     }
     
+    .object-toggle input:checked + .toggle-slider {
+        background-color: #9b59b6;
+    }
+    
     .setting-group {
         margin-bottom: 1.5rem;
     }
@@ -366,6 +436,10 @@ function logAdminAction($conn, $action, $details) {
         padding: 1.5rem;
         border-radius: 10px;
         text-align: center;
+    }
+    
+    .object-stat-card {
+        background: linear-gradient(135deg, #9b59b6 0%, #8e44ad 100%);
     }
     
     .stat-card .stat-value {
@@ -392,6 +466,10 @@ function logAdminAction($conn, $action, $details) {
         padding: 1rem;
         margin-bottom: 1rem;
         border-radius: 4px;
+    }
+    
+    .object-info-box {
+        border-left-color: #9b59b6;
     }
     
     .info-box strong {
@@ -430,6 +508,58 @@ function logAdminAction($conn, $action, $details) {
     .btn-test:hover {
         background: #218838;
     }
+    
+    .badge {
+        display: inline-block;
+        padding: 0.25rem 0.5rem;
+        border-radius: 4px;
+        font-size: 0.75rem;
+        font-weight: 600;
+    }
+    
+    .badge-success {
+        background: #d4edda;
+        color: #155724;
+    }
+    
+    .badge-warning {
+        background: #fff3cd;
+        color: #856404;
+    }
+    
+    .threshold-slider {
+        width: 100%;
+        margin: 0.5rem 0;
+    }
+    
+    .object-list {
+        list-style: none;
+        padding: 0;
+        margin: 1rem 0;
+    }
+    
+    .object-list li {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 0.5rem;
+        border-bottom: 1px solid #e9ecef;
+    }
+    
+    .object-list li:last-child {
+        border-bottom: none;
+    }
+    
+    .object-list .object-name {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+    }
+    
+    .object-list .object-name i {
+        color: #9b59b6;
+        width: 20px;
+    }
 </style>
 
 <?php if ($message): ?>
@@ -460,13 +590,14 @@ function logAdminAction($conn, $action, $details) {
             <strong>API Info:</strong><br>
             Model loaded: <?php echo $test_result['data']['model_loaded'] ? 'Yes' : 'No'; ?><br>
             Device: <?php echo $test_result['data']['device'] ?? 'N/A'; ?><br>
-            Supported conditions: <?php echo $test_result['data']['supported_conditions'] ?? 'N/A'; ?>
+            Supported conditions: <?php echo $test_result['data']['supported_conditions'] ?? 'N/A'; ?><br>
+            Object detection: <?php echo isset($test_result['data']['object_detection_enabled']) && $test_result['data']['object_detection_enabled'] ? 'Enabled' : 'N/A'; ?>
         <?php endif; ?>
     </div>
 <?php endif; ?>
 
 <!-- API Statistics -->
-<?php if ($stats['total_calls'] > 0): ?>
+<?php if ($stats['total_calls'] > 0 || $object_stats['total_detections'] > 0): ?>
 <div class="settings-section">
     <h2><i class="fas fa-chart-bar"></i> API Usage Statistics</h2>
     
@@ -488,6 +619,55 @@ function logAdminAction($conn, $action, $details) {
             <div class="stat-label">Last 24 Hours</div>
         </div>
     </div>
+    
+    <!-- Object Detection Stats -->
+    <?php if ($object_stats['total_detections'] > 0): ?>
+    <div style="margin-top: 2rem;">
+        <h3 style="margin-bottom: 1rem; color: #9b59b6;">
+            <i class="fas fa-cube"></i> Object Detection Statistics
+        </h3>
+        
+        <div class="stat-grid">
+            <div class="stat-card object-stat-card">
+                <div class="stat-value"><?php echo number_format($object_stats['total_detections']); ?></div>
+                <div class="stat-label">Total Objects Detected</div>
+            </div>
+            <div class="stat-card object-stat-card">
+                <div class="stat-value"><?php echo $object_stats['last_24h_detections']; ?></div>
+                <div class="stat-label">Last 24 Hours</div>
+            </div>
+        </div>
+        
+        <?php if (!empty($object_stats['top_objects'])): ?>
+        <div class="info-box object-info-box">
+            <strong><i class="fas fa-chart-pie"></i> Most Detected Objects</strong>
+            <ul class="object-list">
+                <?php foreach ($object_stats['top_objects'] as $obj): ?>
+                <li>
+                    <span class="object-name">
+                        <i class="fas fa-<?php 
+                            $icon = 'cube';
+                            switch($obj['type']) {
+                                case 'qr_code': $icon = 'qrcode'; break;
+                                case 'barcode': $icon = 'barcode'; break;
+                                case 'chair': $icon = 'chair'; break;
+                                case 'document': $icon = 'file-alt'; break;
+                                case 'building': $icon = 'building'; break;
+                                case 'animal': $icon = 'paw'; break;
+                                case 'food': $icon = 'utensils'; break;
+                            }
+                            echo $icon;
+                        ?>"></i>
+                        <?php echo ucwords(str_replace('_', ' ', $obj['type'])); ?>
+                    </span>
+                    <span class="badge badge-success"><?php echo $obj['count']; ?> times</span>
+                </li>
+                <?php endforeach; ?>
+            </ul>
+        </div>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
     
     <?php if ($stats['last_error']): ?>
         <div class="info-box">
@@ -520,7 +700,7 @@ function logAdminAction($conn, $action, $details) {
                 </h3>
                 <p style="color: #666;">
                     <?php echo $settings['api_enabled'] == 'true' 
-                        ? 'System will use the Derma AI Analyzer API for real analysis' 
+                        ? 'System will use the Derma AI Analyzer API for real analysis with object detection' 
                         : 'System will use simulated results for demonstration'; ?>
                 </p>
             </div>
@@ -581,6 +761,93 @@ function logAdminAction($conn, $action, $details) {
                 <label>Health Check Interval (seconds)</label>
                 <input type="number" name="api_health_check_interval" class="form-control" min="60" max="3600" value="<?php echo $settings['api_health_check_interval']; ?>">
                 <div class="help-text">How often to check if API is reachable</div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Object Detection Settings -->
+    <div class="settings-section">
+        <h2><i class="fas fa-cube object-icon"></i> Object Detection Settings</h2>
+        
+        <div class="info-box object-info-box">
+            <strong><i class="fas fa-lightbulb"></i> About Object Detection</strong>
+            <p>
+                The system can now detect non-skin images (QR codes, chairs, documents, etc.) 
+                and provide appropriate information instead of incorrectly analyzing them as skin conditions.
+            </p>
+        </div>
+        
+        <div style="display: flex; align-items: center; gap: 2rem; margin-bottom: 1.5rem;">
+            <div>
+                <label class="toggle-switch object-toggle">
+                    <input type="checkbox" name="object_detection_enabled" value="1" <?php echo $settings['object_detection_enabled'] == 'true' ? 'checked' : ''; ?>>
+                    <span class="toggle-slider"></span>
+                </label>
+            </div>
+            <div>
+                <strong>Enable Object Detection</strong>
+                <p style="color: #666; margin-top: 0.25rem;">Detect and handle non-skin images appropriately</p>
+            </div>
+        </div>
+        
+        <div class="settings-grid">
+            <div class="setting-group">
+                <label>Object Detection Threshold (0-1)</label>
+                <input type="range" name="object_detection_threshold" class="threshold-slider" 
+                       min="0" max="1" step="0.05" value="<?php echo $settings['object_detection_threshold']; ?>"
+                       oninput="this.nextElementSibling.value = this.value">
+                <output style="margin-left: 0.5rem;"><?php echo $settings['object_detection_threshold']; ?></output>
+                <div class="help-text">Minimum confidence to classify as object (higher = stricter)</div>
+            </div>
+            
+            <div class="setting-group">
+                <label>Skin Detection Threshold</label>
+                <input type="range" name="skin_detection_threshold" class="threshold-slider" 
+                       min="0" max="0.5" step="0.01" value="<?php echo $settings['skin_detection_threshold']; ?>"
+                       oninput="this.nextElementSibling.value = this.value">
+                <output style="margin-left: 0.5rem;"><?php echo $settings['skin_detection_threshold']; ?></output>
+                <div class="help-text">Minimum skin percentage to consider as skin image</div>
+            </div>
+        </div>
+        
+        <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5rem; margin-top: 1rem;">
+            <div style="display: flex; align-items: center; gap: 1rem;">
+                <label class="toggle-switch object-toggle">
+                    <input type="checkbox" name="show_object_suggestions" value="1" <?php echo $settings['show_object_suggestions'] == 'true' ? 'checked' : ''; ?>>
+                    <span class="toggle-slider"></span>
+                </label>
+                <div>
+                    <strong>Show Object Suggestions</strong>
+                    <div class="help-text">Display helpful suggestions for detected objects</div>
+                </div>
+            </div>
+            
+            <div style="display: flex; align-items: center; gap: 1rem;">
+                <label class="toggle-switch object-toggle">
+                    <input type="checkbox" name="log_object_detections" value="1" <?php echo $settings['log_object_detections'] == 'true' ? 'checked' : ''; ?>>
+                    <span class="toggle-slider"></span>
+                </label>
+                <div>
+                    <strong>Log Object Detections</strong>
+                    <div class="help-text">Track non-skin image uploads for analysis</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Detectable Objects List -->
+        <div style="margin-top: 2rem;">
+            <h3 style="margin-bottom: 1rem; font-size: 1rem; color: #666;">Detectable Objects:</h3>
+            <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.5rem;">
+                <span><i class="fas fa-qrcode" style="color: #9b59b6;"></i> QR Codes</span>
+                <span><i class="fas fa-barcode" style="color: #9b59b6;"></i> Barcodes</span>
+                <span><i class="fas fa-chair" style="color: #9b59b6;"></i> Chairs</span>
+                <span><i class="fas fa-table" style="color: #9b59b6;"></i> Tables</span>
+                <span><i class="fas fa-file-alt" style="color: #9b59b6;"></i> Documents</span>
+                <span><i class="fas fa-building" style="color: #9b59b6;"></i> Buildings</span>
+                <span><i class="fas fa-paw" style="color: #9b59b6;"></i> Animals</span>
+                <span><i class="fas fa-utensils" style="color: #9b59b6;"></i> Food</span>
+                <span><i class="fas fa-microchip" style="color: #9b59b6;"></i> Electronics</span>
+                <span><i class="fas fa-mountain" style="color: #9b59b6;"></i> Landscapes</span>
             </div>
         </div>
     </div>
@@ -682,8 +949,17 @@ function logAdminAction($conn, $action, $details) {
                 </td>
             </tr>
             <tr>
+                <td><code>/object-categories</code></td>
+                <td>List detectable objects</td>
+                <td>
+                    <a href="<?php echo rtrim($settings['api_url'], '/'); ?>/object-categories" target="_blank" class="btn-test" style="background: #6c757d;">
+                        <i class="fas fa-external-link-alt"></i> Test
+                    </a>
+                </td>
+            </tr>
+            <tr>
                 <td><code>/predict</code></td>
-                <td>Main prediction endpoint</td>
+                <td>Main prediction endpoint (supports object detection)</td>
                 <td>
                     <span class="btn-test" style="background: #6c757d; opacity: 0.5; cursor: not-allowed;">
                         <i class="fas fa-external-link-alt"></i> POST only
@@ -745,6 +1021,13 @@ document.querySelector('input[name="api_url"]').addEventListener('input', functi
             window.location.href = '?test=1&url=' + encodeURIComponent(this.value);
         }
     }, 1000);
+});
+
+// Update threshold display
+document.querySelectorAll('.threshold-slider').forEach(slider => {
+    slider.addEventListener('input', function() {
+        this.nextElementSibling.value = this.value;
+    });
 });
 </script>
 

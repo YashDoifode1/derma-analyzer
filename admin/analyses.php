@@ -306,7 +306,7 @@ $conn->close();
                         <td>
                             <?php if ($analysis['image_path'] && file_exists($analysis['image_path'])): ?>
                                 <a href="<?php echo $analysis['image_path']; ?>" target="_blank">
-                                    <img src="<?php echo $analysis['image_path']; ?>" alt="Analysis" style="width: 50px; height: 50px; object-fit: cover; border-radius: 5px;">
+                                    <img src="..\<?php echo $analysis['image_path']; ?>" alt="Analysis" style="width: 50px; height: 50px; object-fit: cover; border-radius: 5px;">
                                 </a>
                             <?php else: ?>
                                 <i class="fas fa-image" style="color: #95a5a6; font-size: 2rem;"></i>
